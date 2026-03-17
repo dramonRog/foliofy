@@ -1,11 +1,12 @@
+using Foliofy.DataBase;
+using Foliofy.Models;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
-using Foliofy.DataBase;
-using Foliofy.Models;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
-using Microsoft.AspNetCore.Authentication;
+using Supabase;
 
 namespace Foliofy.Pages.profile
 {
@@ -13,10 +14,12 @@ namespace Foliofy.Pages.profile
     public class EditProfileModel : PageModel
     {
         private readonly Database db;
+        private readonly Client supabase;
 
-        public EditProfileModel(Database db)
+        public EditProfileModel(Database db, Client supabase)
         {
             this.db = db;
+            this.supabase = supabase;
         }
 
         public User CurrentUser { get; set; }
@@ -59,7 +62,7 @@ namespace Foliofy.Pages.profile
 
             if (cookieUser == null)
                 return NotFound();
-
+            
             if (await db.Users.AnyAsync(user => user.Username == Username && user.Id != cookieUser.Id))
                 ModelState.AddModelError("Username", "That username is already taken!");
             if (await db.Users.AnyAsync(user => user.Email == Email && user.Id != cookieUser.Id))
@@ -97,32 +100,35 @@ namespace Foliofy.Pages.profile
             cookieUser.UserDescription = UserDescription;
 
             if (UploadedIcon != null && UploadedIcon.Length > 0)
-            {
+            { 
                 if (!string.IsNullOrWhiteSpace(cookieUser.IconPath))
                 {
-                    var oldIconPath = Path.Combine("wwwroot", cookieUser.IconPath.TrimStart('/'));
+                    var uri = new Uri(cookieUser.IconPath);
+                    var oldFileName = Path.GetFileName(uri.LocalPath); 
 
-                    if (System.IO.File.Exists(oldIconPath))
+                    await supabase.Storage
+                        .From("icons")
+                        .Remove(oldFileName); 
+                }
+
+
+                var fileName = $"user_{userId}_{Guid.NewGuid()}{Path.GetExtension(UploadedIcon.FileName)}";
+
+                using var ms = new MemoryStream();
+                await UploadedIcon.CopyToAsync(ms);
+                var fileBytes = ms.ToArray();
+
+                var uploadResult = await supabase.Storage
+                    .From("icons")
+                    .Upload(fileBytes, fileName, new Supabase.Storage.FileOptions
                     {
-                        System.IO.File.Delete(oldIconPath);
-                    }
-                }
+                        ContentType = UploadedIcon.ContentType
+                    });
 
-
-                var uploadsFolder = Path.Combine("wwwroot", "uploads", "icons");
-                if (!Directory.Exists(uploadsFolder))
-                    Directory.CreateDirectory(uploadsFolder);
-
-                var uniqueFileName = $"user_{userId}_{Guid.NewGuid()}{Path.GetExtension(UploadedIcon.FileName)}";
-                var filePath = Path.Combine(uploadsFolder, uniqueFileName);
-
-                using (var fileStream = new FileStream(filePath, FileMode.Create))
-                {
-                    await UploadedIcon.CopyToAsync(fileStream);
-                }
-
-                cookieUser.IconPath = $"/uploads/icons/{uniqueFileName}";
+                var publicUrl = supabase.Storage.From("icons").GetPublicUrl(fileName);
+                cookieUser.IconPath = publicUrl;
             }
+
 
             await db.SaveChangesAsync();
 
